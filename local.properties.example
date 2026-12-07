@@ -1,0 +1,10 @@
+## Plantilla de configuración local (copia este archivo como 'local.properties' y NO subas 'local.properties' a Git)
+# Ruta al Android SDK local:
+# sdk.dir=C\:\\Users\\TU_USUARIO\\AppData\\Local\\Android\\Sdk
+
+# Opción A: Clave directa de Google AI Studio (también configurable desde el diálogo de Ajustes dentro de la app)
+GEMINI_API_KEY=
+
+# Opción B: URL de tu servidor Backend Ktor (:server) y Token opcional
+JTRADUCTOR_ENDPOINT_URL=
+JTRADUCTOR_APP_TOKEN=
