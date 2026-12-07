@@ -43,6 +43,8 @@ import org.example.project.domain.repository.InterpreterRepository
 private interface RealtimePipelineStrategy {
     val policy: SegmentationPolicy
     val maxContextTurns: Int
+    val maxConcurrentTranslations: Int
+    val commitDirectlyInRepository: Boolean
     val timeoutMs: Long
     val speakOutputsInParallel: Boolean
     val suppressMicWhileSpeaking: Boolean
@@ -57,6 +59,8 @@ private interface RealtimePipelineStrategy {
 private class FaceToFacePipelineStrategy : RealtimePipelineStrategy {
     override val policy: SegmentationPolicy = FaceToFaceSegmentationPolicy
     override val maxContextTurns: Int = 3
+    override val maxConcurrentTranslations: Int = 1
+    override val commitDirectlyInRepository: Boolean = true
     override val timeoutMs: Long = 18_000L
     override val speakOutputsInParallel: Boolean = true
     override val suppressMicWhileSpeaking: Boolean = true
@@ -76,8 +80,10 @@ private class FaceToFacePipelineStrategy : RealtimePipelineStrategy {
 
 private class MeetingPipelineStrategy : RealtimePipelineStrategy {
     override val policy: SegmentationPolicy = MeetingSegmentationPolicy
-    override val maxContextTurns: Int = 2
-    override val timeoutMs: Long = 16_000L
+    override val maxContextTurns: Int = 1
+    override val maxConcurrentTranslations: Int = 2
+    override val commitDirectlyInRepository: Boolean = false
+    override val timeoutMs: Long = 12_000L
     override val speakOutputsInParallel: Boolean = false
     override val suppressMicWhileSpeaking: Boolean = false
 
@@ -86,7 +92,9 @@ private class MeetingPipelineStrategy : RealtimePipelineStrategy {
         initialSpeaker: SpeakerSide,
         isFirstTurnCompleted: Boolean
     ): Triple<LanguageOption, LanguageOption, Boolean> {
-        return Triple(controls.languageB, controls.languageA, false)
+        val isDesktopSystemAudio = org.example.project.getPlatform().isDesktop && controls.captureSystemAudioInMeeting
+        // En móvil o cuando usa micrófono, activar detección bilingüe para traducir en ambos sentidos automáticamente
+        return Triple(controls.languageB, controls.languageA, !isDesktopSystemAudio)
     }
 }
 
@@ -532,7 +540,7 @@ class InterpreterViewModel(
 
         val translationQueue = Channel<Deferred<Result<ConversationTurn>>>(Channel.UNLIMITED)
         val ttsQueue = Channel<ConversationTurn>(Channel.UNLIMITED)
-        val concurrencyLimiter = Semaphore(MAX_CONCURRENT_TRANSLATIONS)
+        val concurrencyLimiter = Semaphore(strategy.maxConcurrentTranslations.coerceAtLeast(1))
         val segmenter = AdaptiveSpeechSegmenter(strategy.policy)
 
         pipelineTranslationQueue = translationQueue
@@ -542,6 +550,7 @@ class InterpreterViewModel(
         activePipelineLimiter = concurrencyLimiter
 
         var inFlightCount = 0
+        var consecutiveTransientFailures = 0
 
         // 1) Consumidor de Voz TTS en paralelo: reproduce la frase N mientras N+1 se sigue traduciendo y N+2 capturando
         if (strategy.speakOutputsInParallel) {
@@ -610,7 +619,13 @@ class InterpreterViewModel(
                     }
 
                     result.fold(
-                        onSuccess = { turn ->
+                        onSuccess = { rawTurn ->
+                            consecutiveTransientFailures = 0
+                            val turn = if (strategy.commitDirectlyInRepository) {
+                                rawTurn
+                            } else {
+                                interpreterRepository.appendTurnToHistory(rawTurn)
+                            }
                             if (isMeetingMode) {
                                 if (_controlsState.value.isMeetingLiveModeActive &&
                                     _uiState.value !is InterpreterUiState.Recording
@@ -632,7 +647,21 @@ class InterpreterViewModel(
                             val msg = error.message.orEmpty()
                             val isSilentClip = msg.contains("No se detectó voz", ignoreCase = true) ||
                                 msg.contains("Grabación muy corta", ignoreCase = true)
-                            if (!isSilentClip) {
+                            val isTransientSegmentDelay = msg.contains("Tiempo agotado", ignoreCase = true) ||
+                                msg.contains("429", ignoreCase = true) ||
+                                msg.contains("503", ignoreCase = true)
+
+                            if (isSilentClip) {
+                                // Ignorar fragmentos sin voz
+                            } else if (isMeetingMode && isTransientSegmentDelay) {
+                                consecutiveTransientFailures++
+                                // En subtítulos en vivo, un timeout aislado se descarta sin bloquear; solo avisar si persiste 3 veces seguidas
+                                if (consecutiveTransientFailures >= 3) {
+                                    _uiState.value = InterpreterUiState.Error(
+                                        "La red o Gemini están saturados en este momento. Seguimos intentando..."
+                                    )
+                                }
+                            } else {
                                 _uiState.value = InterpreterUiState.Error(
                                     msg.ifBlank { "Error al traducir segmento en tiempo real." }
                                 )
@@ -731,7 +760,8 @@ class InterpreterViewModel(
                             sourceLanguage = srcLang,
                             targetLanguage = dstLang,
                             autoDetectBilingual = bilingual,
-                            maxContextTurns = strategy.maxContextTurns
+                            maxContextTurns = strategy.maxContextTurns,
+                            commitToHistory = strategy.commitDirectlyInRepository
                         )
                     }
                 } catch (_: TimeoutCancellationException) {

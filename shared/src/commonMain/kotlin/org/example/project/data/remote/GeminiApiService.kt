@@ -106,10 +106,10 @@ class GeminiApiService(
         var lastTransientStatus: Int? = null
         var lastErrorMessage: String? = null
 
-        // Hasta 2 rondas completas (con backoff exponencial entre rondas si hay pico global 503/429)
+        // Hasta 2 rondas completas (con backoff corto entre rondas si hay pico global 503/429)
         for (round in 0..1) {
             if (round > 0) {
-                delay(1_100L + Random.nextLong(250L, 750L))
+                delay(550L + Random.nextLong(100L, 300L))
             }
 
             val candidates = buildCandidateModelChain(cleanKey, forceDiscovery = round > 0)
@@ -174,7 +174,7 @@ class GeminiApiService(
                         cachedWorkingModelId = null
                     }
                     // Pequeña pausa corta antes de saltar al pool del siguiente modelo
-                    delay(180L)
+                    delay(80L)
                     continue
                 }
 

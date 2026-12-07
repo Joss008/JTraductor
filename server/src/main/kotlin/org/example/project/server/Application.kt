@@ -457,6 +457,7 @@ private class ServerGeminiRelay(
 
         val genConfigFields = buildMap {
             put("temperature", kotlinx.serialization.json.JsonPrimitive(0.15))
+            put("maxOutputTokens", kotlinx.serialization.json.JsonPrimitive(256))
             put("responseMimeType", kotlinx.serialization.json.JsonPrimitive("application/json"))
             put("responseSchema", json.parseToJsonElement(schemaObj))
             if (disableThinking) {

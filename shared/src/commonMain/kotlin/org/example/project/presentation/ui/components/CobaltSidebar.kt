@@ -204,7 +204,7 @@ fun CobaltSidebar(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = when {
-                                    isUsingCustomEndpoint -> "Endpoint Seguro"
+                                    isUsingCustomEndpoint -> "Conectado"
                                     hasConfiguredApiKey -> "Gemini Activo"
                                     else -> "Sin conexión"
                                 },
@@ -214,7 +214,7 @@ fun CobaltSidebar(
                                 maxLines = 1
                             )
                             Text(
-                                text = if (hasConfiguredApiKey) "Ajustes de conexión" else "Toca para configurar",
+                                text = if (hasConfiguredApiKey) "Preferencias" else "Toca para configurar",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (hasConfiguredApiKey) {
                                     Color.White.copy(alpha = 0.72f)

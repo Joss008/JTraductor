@@ -32,15 +32,15 @@ object FaceToFaceSegmentationPolicy : SegmentationPolicy {
 
 object MeetingSegmentationPolicy : SegmentationPolicy {
     override val pollIntervalMs: Long = 50L
-    override val naturalMinSegmentMs: Long = 600L
-    override val naturalPauseMs: Long = 240L
-    override val wordGapMinSegmentMs: Long = 1_650L
-    override val wordGapPauseMs: Long = 100L
-    override val wordGapOverlapMs: Int = 130
-    override val maxSegmentMs: Long = 2_600L
-    override val maxWindowOverlapMs: Int = 320
-    override val idlePrerollResetMs: Long = 3_000L
-    override val idlePrerollOverlapMs: Int = 200
+    override val naturalMinSegmentMs: Long = 700L
+    override val naturalPauseMs: Long = 260L
+    override val wordGapMinSegmentMs: Long = 1_600L
+    override val wordGapPauseMs: Long = 110L
+    override val wordGapOverlapMs: Int = 140
+    override val maxSegmentMs: Long = 2_400L
+    override val maxWindowOverlapMs: Int = 280
+    override val idlePrerollResetMs: Long = 3_200L
+    override val idlePrerollOverlapMs: Int = 180
 }
 
 sealed interface SegmenterDecision {
@@ -94,18 +94,19 @@ class AdaptiveSpeechSegmenter(
 
         segmentElapsedMs += dt
 
-        // Calibración inicial rápida y seguimiento adaptativo del ruido de fondo
+        // Calibración inicial segura: solo tomar muestras bajas/estacionarias para que una voz sonando al inicio no bloquee la detección
         if (calibrationSamples < 6) {
             calibrationSamples++
+            val clampedSample = amplitude.coerceIn(0.003f, 0.032f)
             noiseFloor = if (calibrationSamples == 1) {
-                amplitude.coerceIn(0.004f, 0.08f)
+                clampedSample
             } else {
-                (noiseFloor * 0.7f + amplitude * 0.3f).coerceIn(0.004f, 0.08f)
+                minOf(noiseFloor, clampedSample) * 0.6f + clampedSample * 0.4f
             }
         }
 
-        val startThreshold = (noiseFloor * 2.25f + 0.008f).coerceIn(0.013f, 0.14f)
-        val holdThreshold = (noiseFloor * 1.65f + 0.005f).coerceIn(0.009f, 0.11f)
+        val startThreshold = (noiseFloor * 2.15f + 0.007f).coerceIn(0.012f, 0.09f)
+        val holdThreshold = (noiseFloor * 1.55f + 0.004f).coerceIn(0.008f, 0.07f)
 
         val activeThreshold = if (isSpeakingState) holdThreshold else startThreshold
         val isVoiceNow = amplitude >= activeThreshold

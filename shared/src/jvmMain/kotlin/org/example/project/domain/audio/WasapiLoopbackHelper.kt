@@ -4,14 +4,14 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Compila (una sola vez en %TEMP%) y ejecuta un helper ligero C# sobre Windows Core Audio (WASAPI)
- * usando AUDCLNT_STREAMFLAGS_LOOPBACK + AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM para capturar
- * en tiempo real el audio de salida del PC (Zoom, Meet, Teams, YouTube, auriculares o altavoces)
- * directamente en formato PCM 16kHz, 16-bit, Mono hacia stdout, sin requerir "Mezcla estéreo".
+ * Compila (una sola vez en %TEMP%) y ejecuta un helper ligero C# sobre Windows Core Audio (WASAPI).
+ * Intenta primero captura autoconvertida a 16kHz Mono PCM; si el driver/auricular Bluetooth/USB
+ * rechaza AUTOCONVERTPCM, hace fallback automático al formato nativo del mezclador (GetMixFormat)
+ * convirtiendo IEEE Float / Int16 multicanal a PCM 16kHz, 16-bit, Mono hacia stdout.
  */
 internal object WasapiLoopbackHelper {
 
-    private const val HELPER_VERSION = "v1"
+    private const val HELPER_VERSION = "v2"
 
     private val CSHARP_SOURCE = """
 using System;
@@ -80,6 +80,7 @@ class Program {
     [MTAThread]
     static int Main() {
         IntPtr formatPtr = IntPtr.Zero;
+        IntPtr mixFormatPtr = IntPtr.Zero;
         IAudioClient audioClient = null;
         try {
             IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
@@ -105,9 +106,30 @@ class Program {
             formatPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEFORMATEX)));
             Marshal.StructureToPtr(wfx, formatPtr, false);
 
-            uint flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 5000000, 0, formatPtr, IntPtr.Zero);
-            if (hr != 0) return 4;
+            bool nativeMixMode = false;
+            int srcRate = 16000;
+            int srcChannels = 1;
+            int srcBits = 16;
+            bool srcIsFloat = false;
+
+            uint autoFlags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, autoFlags, 5000000, 0, formatPtr, IntPtr.Zero);
+            if (hr != 0) {
+                // Fallback universal: usar el formato nativo del mezclador sin AUTOCONVERTPCM
+                hr = audioClient.GetMixFormat(out mixFormatPtr);
+                if (hr != 0 || mixFormatPtr == IntPtr.Zero) return 4;
+
+                WAVEFORMATEX mix = (WAVEFORMATEX)Marshal.PtrToStructure(mixFormatPtr, typeof(WAVEFORMATEX));
+                srcRate = (int)mix.nSamplesPerSec;
+                srcChannels = (int)mix.nChannels;
+                srcBits = (int)mix.wBitsPerSample;
+                // En Windows WASAPI shared mode, GetMixFormat suele ser IEEE float 32-bit (wFormatTag=3 o 0xFFFE con 32 bits)
+                srcIsFloat = (mix.wFormatTag == 3) || (mix.wFormatTag == 0xFFFE && srcBits == 32);
+                nativeMixMode = true;
+
+                hr = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 5000000, 0, mixFormatPtr, IntPtr.Zero);
+                if (hr != 0) return 4;
+            }
 
             Guid iidCapture = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
             object captureObj;
@@ -120,7 +142,7 @@ class Program {
 
             Stream stdout = Console.OpenStandardOutput();
             byte[] silence40ms = new byte[1280]; // 40ms @ 16kHz 16-bit mono
-            byte[] tempBuf = new byte[32000];
+            byte[] tempBuf = new byte[65536];
             int idleTicks = 0;
 
             while (true) {
@@ -132,7 +154,6 @@ class Program {
                     Thread.Sleep(20);
                     idleTicks++;
                     if (idleTicks >= 2) {
-                        // Inyectar silencio explícito cuando no suena audio para que el detector de pausas reaccione al instante
                         stdout.Write(silence40ms, 0, silence40ms.Length);
                         stdout.Flush();
                         idleTicks = 0;
@@ -150,17 +171,30 @@ class Program {
                     hr = captureClient.GetBuffer(out dataPtr, out framesToRead, out dwFlags, out devPos, out qpcPos);
                     if (hr != 0) break;
 
-                    int byteCount = (int)(framesToRead * 2);
-                    if (byteCount > 0) {
-                        if (tempBuf.Length < byteCount) {
-                            tempBuf = new byte[byteCount];
-                        }
-                        if ((dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
-                            Array.Clear(tempBuf, 0, byteCount);
+                    if (framesToRead > 0) {
+                        if (!nativeMixMode) {
+                            int byteCount = (int)(framesToRead * 2);
+                            if (tempBuf.Length < byteCount) tempBuf = new byte[byteCount];
+                            if ((dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
+                                Array.Clear(tempBuf, 0, byteCount);
+                            } else {
+                                Marshal.Copy(dataPtr, tempBuf, 0, byteCount);
+                            }
+                            stdout.Write(tempBuf, 0, byteCount);
                         } else {
-                            Marshal.Copy(dataPtr, tempBuf, 0, byteCount);
+                            int bytesPerFrame = srcChannels * (srcBits / 8);
+                            int rawByteCount = (int)framesToRead * bytesPerFrame;
+                            if (tempBuf.Length < rawByteCount) tempBuf = new byte[rawByteCount];
+                            if ((dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0) {
+                                Array.Clear(tempBuf, 0, rawByteCount);
+                            } else {
+                                Marshal.Copy(dataPtr, tempBuf, 0, rawByteCount);
+                            }
+                            byte[] pcm16k = ConvertTo16kMono(tempBuf, (int)framesToRead, srcRate, srcChannels, srcBits, srcIsFloat);
+                            if (pcm16k.Length > 0) {
+                                stdout.Write(pcm16k, 0, pcm16k.Length);
+                            }
                         }
-                        stdout.Write(tempBuf, 0, byteCount);
                     }
 
                     captureClient.ReleaseBuffer(framesToRead);
@@ -177,10 +211,52 @@ class Program {
             if (audioClient != null) {
                 try { audioClient.Stop(); } catch {}
             }
-            if (formatPtr != IntPtr.Zero) {
-                Marshal.FreeHGlobal(formatPtr);
-            }
+            if (formatPtr != IntPtr.Zero) Marshal.FreeHGlobal(formatPtr);
+            if (mixFormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixFormatPtr);
         }
+    }
+
+    static byte[] ConvertTo16kMono(byte[] raw, int frameCount, int srcRate, int channels, int bits, bool isFloat) {
+        if (frameCount <= 0 || srcRate <= 0 || channels <= 0) return new byte[0];
+        float[] mono = new float[frameCount];
+        int bytesPerSample = bits / 8;
+        int frameStride = channels * bytesPerSample;
+
+        for (int f = 0; f < frameCount; f++) {
+            float sum = 0f;
+            int fOffset = f * frameStride;
+            for (int c = 0; c < channels; c++) {
+                int sOffset = fOffset + c * bytesPerSample;
+                float sample = 0f;
+                if (isFloat && bits == 32) {
+                    sample = BitConverter.ToSingle(raw, sOffset);
+                } else if (bits == 16) {
+                    sample = BitConverter.ToInt16(raw, sOffset) / 32768f;
+                } else if (bits == 32) {
+                    sample = BitConverter.ToInt32(raw, sOffset) / 2147483648f;
+                }
+                sum += sample;
+            }
+            mono[f] = sum / channels;
+        }
+
+        double ratio = (double)srcRate / 16000.0;
+        int outSamples = Math.Max(1, (int)(frameCount / ratio));
+        byte[] outBytes = new byte[outSamples * 2];
+
+        for (int i = 0; i < outSamples; i++) {
+            double pos = i * ratio;
+            int idx0 = Math.Min((int)pos, frameCount - 1);
+            int idx1 = Math.Min(idx0 + 1, frameCount - 1);
+            double frac = pos - idx0;
+            double val = mono[idx0] + (mono[idx1] - mono[idx0]) * frac;
+            int pcm = (int)Math.Round(val * 32767.0);
+            if (pcm > 32767) pcm = 32767;
+            if (pcm < -32768) pcm = -32768;
+            outBytes[i * 2] = (byte)(pcm & 0xFF);
+            outBytes[i * 2 + 1] = (byte)((pcm >> 8) & 0xFF);
+        }
+        return outBytes;
     }
 }
 """.trimIndent()
@@ -190,11 +266,19 @@ class Program {
         if (!osName.contains("win")) return null
 
         val exeFile = ensureCompiledHelperExe() ?: return null
-        return runCatching {
+        val proc = runCatching {
             ProcessBuilder(exeFile.absolutePath)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        // Esperar brevemente para comprobar que el dispositivo WASAPI abrió sin error de inicialización
+        Thread.sleep(90L)
+        if (!proc.isAlive) {
+            println("[JTraductor WASAPI] El proceso salió prematuramente (código ${proc.exitValue()}), usando respaldo.")
+            return null
+        }
+        return proc
     }
 
     @Synchronized

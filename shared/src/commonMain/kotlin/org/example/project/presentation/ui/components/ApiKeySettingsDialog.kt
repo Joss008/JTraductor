@@ -49,8 +49,14 @@ fun ApiKeySettingsDialog(
     onClearUserKey: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isPreconfigured = hasBuildConfigDefault || hasBuildConfigEndpoint
+    val hasManualOverride = initialUserKey.isNotBlank() || initialEndpointUrl.isNotBlank()
+    var showAdvancedConnection by remember(isPreconfigured, hasManualOverride) {
+        mutableStateOf(!isPreconfigured || hasManualOverride)
+    }
+
     var useEndpointTab by remember(initialEndpointUrl, hasBuildConfigEndpoint) {
-        mutableStateOf(initialEndpointUrl.isNotBlank() || hasBuildConfigEndpoint)
+        mutableStateOf(initialEndpointUrl.isNotBlank() || (hasBuildConfigEndpoint && initialUserKey.isBlank()))
     }
     var endpointInput by remember(initialEndpointUrl) { mutableStateOf(initialEndpointUrl) }
     var tokenInput by remember(initialAppToken) { mutableStateOf(initialAppToken) }
@@ -70,7 +76,11 @@ fun ApiKeySettingsDialog(
                     color = JTraductorPalette.TextPrimary
                 )
                 Text(
-                    text = "Conecta un Endpoint seguro con Token o tu clave de Gemini",
+                    text = if (isPreconfigured && !showAdvancedConnection) {
+                        "Preferencias de voz y estado del servicio"
+                    } else {
+                        "Configura tu conexión con Gemini o Backend"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = JTraductorPalette.TextSecondary
                 )
@@ -97,7 +107,7 @@ fun ApiKeySettingsDialog(
                                 color = JTraductorPalette.TextPrimary
                             )
                             Text(
-                                text = "Reproducir traducción en Cara a Cara",
+                                text = "Reproducir traducción en voz alta",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = JTraductorPalette.TextSecondary
                             )
@@ -109,152 +119,195 @@ fun ApiKeySettingsDialog(
                     }
                 }
 
-                // Selector de modo de conexión: Endpoint + Token vs API Key directa
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ConnectionTabChip(
-                        title = "Endpoint + Token",
-                        selected = useEndpointTab,
-                        onClick = { useEndpointTab = true },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ConnectionTabChip(
-                        title = "Gemini API Key",
-                        selected = !useEndpointTab,
-                        onClick = { useEndpointTab = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (useEndpointTab) {
-                    if (hasBuildConfigEndpoint) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = JTraductorPalette.SpeakingContainer
+                if (isPreconfigured && !showAdvancedConnection) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = JTraductorPalette.SpeakingContainer
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Endpoint predeterminado configurado en compilación.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = JTraductorPalette.SpeakingEmerald,
-                                modifier = Modifier.padding(10.dp)
+                                text = "Servicio conectado automáticamente",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = JTraductorPalette.SpeakingEmerald
+                            )
+                            Text(
+                                text = "La aplicación ya está lista para traducir sin configuración adicional.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF065F46)
                             )
                         }
                     }
 
-                    OutlinedTextField(
-                        value = endpointInput,
-                        onValueChange = { endpointInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("URL del Endpoint") },
-                        placeholder = { Text("http://localhost:8080") }
-                    )
-
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("Bearer Token (opcional)") },
-                        placeholder = { Text("mi-token-secreto") },
-                        visualTransformation = if (isSecretVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            TextButton(onClick = { isSecretVisible = !isSecretVisible }) {
-                                Text(
-                                    text = if (isSecretVisible) "Ocultar" else "Mostrar",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                    )
-
-                    if (initialEndpointUrl.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                endpointInput = ""
-                                tokenInput = ""
-                                onClearEndpointConfig()
-                            }
-                        ) {
-                            Text("Quitar Endpoint personalizado")
-                        }
+                    TextButton(
+                        onClick = { showAdvancedConnection = true },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(
+                            text = "Configuración avanzada",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 } else {
-                    if (hasBuildConfigDefault) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = JTraductorPalette.SpeakingContainer
-                        ) {
-                            Text(
-                                text = "Clave predeterminada detectada en local.properties.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = JTraductorPalette.SpeakingEmerald,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
+                    // Selector de modo de conexión: Endpoint + Token vs API Key directa
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ConnectionTabChip(
+                            title = "Endpoint + Token",
+                            selected = useEndpointTab,
+                            onClick = { useEndpointTab = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ConnectionTabChip(
+                            title = "Gemini API Key",
+                            selected = !useEndpointTab,
+                            onClick = { useEndpointTab = false },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
-                    OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("GEMINI_API_KEY") },
-                        placeholder = { Text("AIzaSy...") },
-                        visualTransformation = if (isSecretVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            TextButton(onClick = { isSecretVisible = !isSecretVisible }) {
+                    if (useEndpointTab) {
+                        if (hasBuildConfigEndpoint) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = JTraductorPalette.SpeakingContainer
+                            ) {
                                 Text(
-                                    text = if (isSecretVisible) "Ocultar" else "Mostrar",
-                                    style = MaterialTheme.typography.labelSmall
+                                    text = "Endpoint predeterminado activo automáticamente.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = JTraductorPalette.SpeakingEmerald,
+                                    modifier = Modifier.padding(10.dp)
                                 )
                             }
                         }
-                    )
 
-                    if (initialUserKey.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        OutlinedButton(
-                            onClick = {
-                                apiKeyInput = ""
-                                onClearUserKey()
+                        OutlinedTextField(
+                            value = endpointInput,
+                            onValueChange = { endpointInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            label = { Text("URL del Endpoint") },
+                            placeholder = { Text("https://tu-servidor.com") }
+                        )
+
+                        OutlinedTextField(
+                            value = tokenInput,
+                            onValueChange = { tokenInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            label = { Text("Bearer Token (opcional)") },
+                            placeholder = { Text("mi-token-secreto") },
+                            visualTransformation = if (isSecretVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                TextButton(onClick = { isSecretVisible = !isSecretVisible }) {
+                                    Text(
+                                        text = if (isSecretVisible) "Ocultar" else "Mostrar",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
-                        ) {
-                            Text("Eliminar clave guardada")
+                        )
+
+                        if (initialEndpointUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    endpointInput = ""
+                                    tokenInput = ""
+                                    onClearEndpointConfig()
+                                }
+                            ) {
+                                Text("Volver a configuración automática")
+                            }
+                        }
+                    } else {
+                        if (hasBuildConfigDefault) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = JTraductorPalette.SpeakingContainer
+                            ) {
+                                Text(
+                                    text = "Clave predeterminada activa automáticamente.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = JTraductorPalette.SpeakingEmerald,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            label = { Text("GEMINI_API_KEY") },
+                            placeholder = { Text("AIzaSy...") },
+                            visualTransformation = if (isSecretVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                TextButton(onClick = { isSecretVisible = !isSecretVisible }) {
+                                    Text(
+                                        text = if (isSecretVisible) "Ocultar" else "Mostrar",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        )
+
+                        if (initialUserKey.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    apiKeyInput = ""
+                                    onClearUserKey()
+                                }
+                            ) {
+                                Text("Eliminar clave guardada")
+                            }
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    if (useEndpointTab) {
-                        onSaveEndpointConfig(endpointInput, tokenInput)
-                    } else {
-                        onSaveKey(apiKeyInput)
+            if (showAdvancedConnection) {
+                Button(
+                    onClick = {
+                        if (useEndpointTab) {
+                            onSaveEndpointConfig(endpointInput, tokenInput)
+                        } else {
+                            onSaveKey(apiKeyInput)
+                        }
                     }
+                ) {
+                    Text("Guardar")
                 }
-            ) {
-                Text("Guardar")
+            } else {
+                Button(onClick = onDismiss) {
+                    Text("Listo")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar")
+            if (showAdvancedConnection) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancelar")
+                }
             }
         }
     )

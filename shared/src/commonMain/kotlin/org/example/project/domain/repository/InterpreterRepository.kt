@@ -14,8 +14,11 @@ interface InterpreterRepository {
         sourceLanguage: LanguageOption,
         targetLanguage: LanguageOption,
         autoDetectBilingual: Boolean = false,
-        maxContextTurns: Int = 6
+        maxContextTurns: Int = 6,
+        commitToHistory: Boolean = true
     ): Result<ConversationTurn>
+
+    fun appendTurnToHistory(turn: ConversationTurn): ConversationTurn
 
     fun clearSession()
 }

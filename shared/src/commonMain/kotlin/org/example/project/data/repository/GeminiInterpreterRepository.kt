@@ -35,7 +35,8 @@ class GeminiInterpreterRepository(
         sourceLanguage: LanguageOption,
         targetLanguage: LanguageOption,
         autoDetectBilingual: Boolean,
-        maxContextTurns: Int
+        maxContextTurns: Int,
+        commitToHistory: Boolean
     ): Result<ConversationTurn> {
         return try {
             val durationMs = WavEncoder.estimateDurationMillis(wavBytes)
@@ -86,9 +87,8 @@ class GeminiInterpreterRepository(
                 Triple(sourceLanguage, targetLanguage, speaker)
             }
 
-            val nextSeq = ++sequenceCounter
-            val newTurn = ConversationTurn(
-                id = "turn_${nextSeq}_${transcription.hashCode()}",
+            val provisionalTurn = ConversationTurn(
+                id = "turn_${transcription.hashCode()}_${translation.hashCode()}",
                 speaker = resolvedSpeaker,
                 sourceLanguage = resolvedSource,
                 targetLanguage = resolvedTarget,
@@ -96,16 +96,30 @@ class GeminiInterpreterRepository(
                 originalTranscription = transcription,
                 translatedText = translation,
                 tone = interpretation.tone.ifBlank { "Neutral" },
-                sequenceNumber = nextSeq
+                sequenceNumber = 0
             )
 
-            _conversationHistory.update { current -> current + newTurn }
-            Result.success(newTurn)
+            val finalTurn = if (commitToHistory) {
+                appendTurnToHistory(provisionalTurn)
+            } else {
+                provisionalTurn
+            }
+            Result.success(finalTurn)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    override fun appendTurnToHistory(turn: ConversationTurn): ConversationTurn {
+        val nextSeq = ++sequenceCounter
+        val numberedTurn = turn.copy(
+            id = "turn_${nextSeq}_${turn.originalTranscription.hashCode()}",
+            sequenceNumber = nextSeq
+        )
+        _conversationHistory.update { current -> current + numberedTurn }
+        return numberedTurn
     }
 
     override fun clearSession() {
