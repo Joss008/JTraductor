@@ -531,6 +531,7 @@ class InterpreterViewModel(
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun launchRealtimePipeline(
         strategy: RealtimePipelineStrategy,
         initialSpeaker: SpeakerSide,

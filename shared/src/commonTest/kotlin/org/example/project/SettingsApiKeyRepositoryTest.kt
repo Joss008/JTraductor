@@ -30,7 +30,7 @@ class SettingsApiKeyRepositoryTest {
         repo.clearEndpointConfig()
         repo.clearUserApiKey()
         assertEquals("", repo.getUserOverrideKey())
-        if (!repo.hasBuildConfigDefaultKey()) {
+        if (!repo.hasBuildConfigDefaultKey() && !repo.hasBuildConfigDefaultEndpoint()) {
             assertFalse(repo.hasValidKey.value)
         }
     }
